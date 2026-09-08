@@ -15,9 +15,12 @@
   #include <propsys.h>
 
   // local includes
+  #include "src/config.h"
   #include "src/platform/common.h"
 
 namespace platf::audio::tests {
+  std::optional<sink_t> configured_sink_info();
+  int set_external_sink(const std::string &sink);
   bool sink_device_available(const std::string &sink, IMMDeviceEnumerator *device_enum);
   bool microphone_available(const std::string &assigned_sink, const std::string &configured_sink, IMMDeviceEnumerator *device_enum);
   bool capture_follows_default_device(IMMDeviceEnumerator *device_enum, IMMDevice *capture_device);
@@ -264,6 +267,66 @@ TEST(WindowsAudioTest, DefaultDeviceIsUsedWhenNoSinkWasRequested) {
 
   platf::audio::tests::microphone_available({}, {}, &enumerator);
   EXPECT_EQ(enumerator.get_device_calls, 0);
+}
+
+/**
+ * @brief Preserve global audio configuration while exercising capture-only mode.
+ */
+class ExternalAudioTest: public testing::Test {
+protected:
+  void SetUp() override {
+    previous = config::audio;
+    config::audio.external_audio = true;
+    config::audio.sink = "configured-id";
+    config::audio.virtual_sink = "ignored-virtual-sink";
+  }
+
+  void TearDown() override {
+    config::audio = previous;
+  }
+
+  config::audio_t previous;  ///< Configuration restored after each test.
+};
+
+TEST_F(ExternalAudioTest, RequiresExplicitSink) {
+  config::audio.sink.clear();
+  EXPECT_FALSE(platf::audio::tests::configured_sink_info());
+  fake_device_enumerator_t enumerator {L"endpoint-id"};
+  EXPECT_FALSE(platf::audio::tests::microphone_available({}, {}, &enumerator));
+  EXPECT_EQ(enumerator.get_default_device_calls, 0);
+  EXPECT_EQ(enumerator.get_device_calls, 0);
+}
+
+TEST_F(ExternalAudioTest, SkipsDefaultAndVirtualDeviceDiscovery) {
+  const auto sinks = platf::audio::tests::configured_sink_info();
+  ASSERT_TRUE(sinks);
+  EXPECT_EQ(sinks->host, "configured-id");
+  EXPECT_FALSE(sinks->null);
+}
+
+TEST_F(ExternalAudioTest, SinkChangesDoNotAccessPolicyOrFormatInterfaces) {
+  EXPECT_EQ(platf::audio::tests::set_external_sink("virtual-Stereoendpoint-id"), 0);
+  EXPECT_EQ(platf::audio::tests::set_external_sink("other-endpoint"), 0);
+}
+
+TEST_F(ExternalAudioTest, ConfiguredSinkWinsOverAssignedSink) {
+  fake_device_enumerator_t enumerator {L"configured-id"};
+  EXPECT_FALSE(platf::audio::tests::microphone_available("virtual-Stereoother-id", "configured-id", &enumerator));
+  EXPECT_EQ(enumerator.last_requested_id, L"configured-id");
+  EXPECT_EQ(enumerator.get_default_device_calls, 0);
+}
+
+TEST_F(ExternalAudioTest, MissingSinkDoesNotFallBackToDefault) {
+  fake_device_enumerator_t enumerator {L"endpoint-id"};
+  EXPECT_FALSE(platf::audio::tests::microphone_available({}, "missing-id", &enumerator));
+  EXPECT_EQ(enumerator.get_default_device_calls, 0);
+}
+
+TEST_F(ExternalAudioTest, DisconnectedSinkDoesNotFallBackToDefault) {
+  fake_device_enumerator_t enumerator {L"configured-id"};
+  enumerator.device.state = DEVICE_STATE_UNPLUGGED;
+  EXPECT_FALSE(platf::audio::tests::microphone_available({}, "configured-id", &enumerator));
+  EXPECT_EQ(enumerator.get_default_device_calls, 0);
 }
 
 TEST(WindowsAudioTest, DefaultCaptureSelectsDefaultEndpoint) {

@@ -783,7 +783,8 @@ namespace platf::audio {
       for (
         status = audio_capture->GetNextPacketSize(&packet_size);
         SUCCEEDED(status) && packet_size > 0;
-        status = audio_capture->GetNextPacketSize(&packet_size)) {
+        status = audio_capture->GetNextPacketSize(&packet_size)
+      ) {
         DWORD buffer_flags;
         status = audio_capture->GetBuffer(
           (BYTE **) &sample_aligned.samples,
@@ -870,6 +871,18 @@ namespace platf::audio {
      */
     std::optional<sink_t> sink_info() override {
       sink_t sink;
+
+      // Capture-only mode does not inspect or manage the default or virtual sink.
+      // Reporting the configured endpoint as the host also prevents shared audio
+      // teardown from restoring a device Sunshine never changed.
+      if (config::audio.external_audio) {
+        if (config::audio.sink.empty()) {
+          BOOST_LOG(error) << "external_audio requires an explicit audio_sink";
+          return std::nullopt;
+        }
+        sink.host = config::audio.sink;
+        return sink;
+      }
 
       // Fill host sink name with the device_id of the current default audio device.
       {
@@ -989,7 +1002,13 @@ namespace platf::audio {
 
       // Prefer the sink that was assigned to this capture session since it accounts
       // for the priority between virtual and configured sinks.
-      const auto &requested_sink = assigned_sink.empty() ? config::audio.sink : assigned_sink;
+      const auto &requested_sink = config::audio.external_audio || assigned_sink.empty() ? config::audio.sink : assigned_sink;
+
+      // Never fall back to an unrelated endpoint in externally managed mode.
+      if (config::audio.external_audio && requested_sink.empty()) {
+        BOOST_LOG(error) << "external_audio requires an explicit audio_sink";
+        return nullptr;
+      }
 
       // Capture the requested sink directly instead of relying on it being the default
       // render device, so that capture keeps working when the default device differs
@@ -1011,7 +1030,7 @@ namespace platf::audio {
 
       // If this is a virtual sink, set a callback that will change the sink back if it's changed
       auto virtual_sink_info = extract_virtual_sink_info(assigned_sink);
-      if (virtual_sink_info) {
+      if (virtual_sink_info && !config::audio.external_audio) {
         mic->default_endpt_changed_cb = [this] {
           BOOST_LOG(info) << "Resetting sink to ["sv << assigned_sink << "] after default changed";
           set_sink(assigned_sink);
@@ -1098,6 +1117,12 @@ namespace platf::audio {
      * @return Status from updating sink.
      */
     int set_sink(const std::string &sink) override {
+      // Defense in depth: do not change formats or defaults even if another
+      // caller requests a sink change while routing is externally managed.
+      if (config::audio.external_audio) {
+        return 0;
+      }
+
       auto device_id = set_format(sink);
       if (!device_id) {
         return -1;
@@ -1429,6 +1454,25 @@ namespace platf::audio {
 #ifdef SUNSHINE_TESTS
   namespace tests {
     /**
+     * @brief Exercise sink discovery without initializing Windows policy interfaces.
+     * @return Sinks reported by the production controller for the current configuration.
+     */
+    std::optional<sink_t> configured_sink_info() {
+      audio_control_t control;
+      return control.sink_info();
+    }
+
+    /**
+     * @brief Exercise the external-routing sink-change guard without policy interfaces.
+     * @param sink Sink a caller attempts to select.
+     * @return Status from the production sink setter.
+     */
+    int set_external_sink(const std::string &sink) {
+      audio_control_t control;
+      return control.set_sink(sink);
+    }
+
+    /**
      * @brief Resolve a sink through the production Windows endpoint lookup.
      *
      * @param sink Sink name, virtual sink descriptor, or device identifier.
@@ -1542,7 +1586,7 @@ namespace platf {
 
     // Install Steam Streaming Speakers if needed. We do this during audio_control() to ensure
     // the sink information returned includes the new Steam Streaming Speakers device.
-    if (config::audio.install_steam_drivers && !control->find_device_id(control->match_steam_speakers())) {
+    if (!config::audio.external_audio && config::audio.install_steam_drivers && !control->find_device_id(control->match_steam_speakers())) {
       // This is best effort. Don't fail if it doesn't work.
       control->install_steam_audio_drivers();
     }
