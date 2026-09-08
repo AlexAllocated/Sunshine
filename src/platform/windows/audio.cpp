@@ -1277,6 +1277,11 @@ namespace platf::audio {
      * @brief Resets the default audio device from Steam Streaming Speakers.
      */
     void reset_default_device() {
+      // Startup recovery must also leave externally managed routing untouched.
+      if (config::audio.external_audio) {
+        return;
+      }
+
       auto matched_steam = find_device_id(match_steam_speakers());
       if (!matched_steam) {
         return;
@@ -1469,6 +1474,7 @@ namespace platf::audio {
      */
     int set_external_sink(const std::string &sink) {
       audio_control_t control;
+      control.reset_default_device();
       return control.set_sink(sink);
     }
 
