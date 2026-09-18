@@ -1065,6 +1065,18 @@ audio_sink = My Streaming Mix
     </tr>
 </table>
 
+### preferred_output_name
+
+An optional Windows display friendly name or device ID to mirror when that display is active.
+Its resolution, refresh rate, and HDR state are preserved. If it is unavailable,
+Sunshine uses `output_name` with the configured display-preparation options instead.
+Selection is repeated when a stream starts or resumes. Duplicate friendly-name matches
+use the fallback; specify a device ID to disambiguate them.
+
+Default: empty (disabled).
+
+Example: `preferred_output_name = LG ULTRAGEAR`
+
 ### dd_configuration_option
 
 <table>

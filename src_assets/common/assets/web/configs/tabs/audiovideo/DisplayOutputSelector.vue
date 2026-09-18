@@ -19,6 +19,11 @@ const outputNamePlaceholder = _outputNamePlaceholder;  // NOSONAR(javascript:S14
 </script>
 
 <template>
+  <div v-if="platform === 'windows'" class="mb-3">
+    <label for="preferred_output_name" class="form-label">{{ $t('config.preferred_output_name') }}</label>
+    <input type="text" class="form-control" id="preferred_output_name" v-model="config.preferred_output_name"/>
+    <div class="form-text">{{ $t('config.preferred_output_name_desc') }}</div>
+  </div>
   <div class="mb-3">
     <label for="output_name" class="form-label">{{ $t('config.output_name') }}</label>
     <input type="text" class="form-control" id="output_name" :placeholder="outputNamePlaceholder"
