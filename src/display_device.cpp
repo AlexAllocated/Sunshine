@@ -842,7 +842,9 @@ namespace display_device {
   }
 
   void configure_display(const config::video_t &video_config, const rtsp_stream::launch_session_t &session) {
-    const auto result {parse_configuration(video_config, session)};
+    const auto selected {select_stream_display(video_config, enumerate_devices())};
+    config::video.output_name = selected.output_name;
+    const auto result {parse_configuration(selected, session)};
     if (const auto *parsed_config {std::get_if<SingleDisplayConfiguration>(&result)}; parsed_config) {
       configure_display(*parsed_config);
       return;
@@ -857,6 +859,32 @@ namespace display_device {
     BOOST_LOG(error) << "Failed to parse display device configuration. Display settings will not be changed.";
     // Error details should already be logged for failed_to_parse_tag_t case, and we also don't
     // want to revert active configuration in case we have any
+  }
+
+  config::video_t select_stream_display(const config::video_t &video_config, const EnumeratedDeviceList &devices) {
+    auto selected = video_config;
+    if (video_config.preferred_output_name.empty()) {
+      return selected;
+    }
+    selected.output_name = video_config.fallback_output_name;
+    const EnumeratedDevice *preferred = nullptr;
+    for (const auto &device : devices) {
+      if (device.m_info && !device.m_device_id.empty() &&
+          (device.m_friendly_name == video_config.preferred_output_name || device.m_device_id == video_config.preferred_output_name)) {
+        if (preferred != nullptr) {
+          return selected;
+        }
+        preferred = &device;
+      }
+    }
+    if (preferred != nullptr) {
+      selected.output_name = preferred->m_device_id;
+      selected.dd.configuration_option = config::video_t::dd_t::config_option_e::verify_only;
+      selected.dd.resolution_option = config::video_t::dd_t::resolution_option_e::disabled;
+      selected.dd.refresh_rate_option = config::video_t::dd_t::refresh_rate_option_e::disabled;
+      selected.dd.hdr_option = config::video_t::dd_t::hdr_option_e::disabled;
+    }
+    return selected;
   }
 
   void configure_display(const SingleDisplayConfiguration &config) {

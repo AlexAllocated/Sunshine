@@ -122,6 +122,8 @@ namespace config {
     std::string encoder;  ///< Encoder backend name selected by configuration.
     std::string adapter_name;  ///< Display adapter name selected in configuration.
     std::string output_name;  ///< Display output name selected in configuration.
+    std::string preferred_output_name;  ///< Active physical display to mirror before using the fallback.
+    std::string fallback_output_name;  ///< Configured output retained across adaptive stream selections.
 
     /**
      * @brief Display-device integration settings.

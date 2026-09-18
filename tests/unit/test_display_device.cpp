@@ -52,6 +52,57 @@ namespace {
 }  // namespace
 
 using ParseDeviceId = DisplayDeviceConfigTest<std::pair<std::string, std::string>>;
+
+TEST(DisplayPolicy, PreferredDisplayKeepsItsMode) {
+  config::video_t config {};
+  config.output_name = "virtual";
+  config.fallback_output_name = "virtual";
+  config.preferred_output_name = "LG ULTRAGEAR";
+  config.dd.configuration_option = config_option_e::ensure_primary;
+  config.dd.resolution_option = resolution_option_e::automatic;
+  config.dd.refresh_rate_option = refresh_rate_option_e::automatic;
+  config.dd.hdr_option = hdr_option_e::automatic;
+  display_device::EnumeratedDevice lg;
+  lg.m_device_id = "physical";
+  lg.m_friendly_name = "LG ULTRAGEAR";
+  lg.m_info.emplace();
+  const auto selected = display_device::select_stream_display(config, {lg});
+  EXPECT_EQ(selected.output_name, "physical");
+  EXPECT_EQ(selected.dd.configuration_option, config_option_e::verify_only);
+  EXPECT_EQ(selected.dd.resolution_option, resolution_option_e::disabled);
+  EXPECT_EQ(selected.dd.refresh_rate_option, refresh_rate_option_e::disabled);
+  EXPECT_EQ(selected.dd.hdr_option, hdr_option_e::disabled);
+  EXPECT_EQ(config.output_name, "virtual");
+  config.output_name = selected.output_name;
+  const auto fallback = display_device::select_stream_display(config, {});
+  EXPECT_EQ(fallback.output_name, "virtual");
+  EXPECT_EQ(fallback.dd.configuration_option, config_option_e::ensure_primary);
+  EXPECT_EQ(fallback.dd.resolution_option, resolution_option_e::automatic);
+  EXPECT_EQ(fallback.dd.refresh_rate_option, refresh_rate_option_e::automatic);
+  EXPECT_EQ(fallback.dd.hdr_option, hdr_option_e::automatic);
+}
+
+TEST(DisplayPolicy, DisabledInactiveUnrelatedAndAmbiguousPreferences) {
+  config::video_t config {};
+  config.output_name = "original";
+  config.fallback_output_name = "fallback";
+  EXPECT_EQ(display_device::select_stream_display(config, {}).output_name, "original");
+  config.preferred_output_name = "LG ULTRAGEAR";
+  display_device::EnumeratedDevice lg;
+  lg.m_device_id = "physical";
+  lg.m_friendly_name = "LG ULTRAGEAR";
+  EXPECT_EQ(display_device::select_stream_display(config, {lg}).output_name, "fallback");
+  lg.m_info.emplace();
+  EXPECT_EQ(display_device::select_stream_display(config, {lg, lg}).output_name, "fallback");
+  config.preferred_output_name = "other";
+  EXPECT_EQ(display_device::select_stream_display(config, {lg}).output_name, "fallback");
+  config.preferred_output_name = "physical";
+  EXPECT_EQ(display_device::select_stream_display(config, {lg}).output_name, "physical");
+  lg.m_device_id.clear();
+  config.preferred_output_name = "LG ULTRAGEAR";
+  EXPECT_EQ(display_device::select_stream_display(config, {lg}).output_name, "fallback");
+}
+
 INSTANTIATE_TEST_SUITE_P(
   DisplayDeviceConfigTest,
   ParseDeviceId,

@@ -2,7 +2,7 @@ name: Personal Windows capture-only build
 
 on:
   push:
-    branches: [codex/windows-external-audio-build]
+    branches: [codex/windows-external-audio-build, codex/adaptive-stream-display]
   workflow_dispatch:
 
 permissions:

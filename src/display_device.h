@@ -85,6 +85,14 @@ namespace display_device {
   void configure_display(const config::video_t &video_config, const rtsp_stream::launch_session_t &session);
 
   /**
+   * @brief Select an active preferred display without changing its mode, or use the fallback.
+   * @param video_config Configured display policy.
+   * @param devices Current display inventory.
+   * @returns Configuration for this stream only.
+   */
+  config::video_t select_stream_display(const config::video_t &video_config, const EnumeratedDeviceList &devices);
+
+  /**
    * @brief Configure the display device using the provided configuration.
    *
    * In some cases configuring display can fail due to transient issues and
