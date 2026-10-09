@@ -163,7 +163,16 @@ namespace input {
   }
 
   static task_pool_util::TaskPool::task_id_t key_press_repeat_id {};
-  static std::unordered_map<key_press_id_t, bool> key_press {};
+
+  /**
+   * @brief Press state retained so releases and repeats use the key's original identity.
+   */
+  struct key_press_state_t {
+    bool pressed = false;  ///< Whether the key is held.
+    bool extended = false;  ///< Whether its press identified an extended key.
+  };
+
+  static std::unordered_map<key_press_id_t, key_press_state_t> key_press {};
   static std::array<std::uint8_t, 5> mouse_press {};
 
   static platf::input_t platf_input;
@@ -175,6 +184,26 @@ namespace input {
    */
   std::function<void(const testing::keyboard_event_t &)> &keyboard_sink() {
     static std::function<void(const testing::keyboard_event_t &)> sink;
+    return sink;
+  }
+
+  /**
+   * @brief Return the optional callback for observing queued packet dispatch in tests.
+   *
+   * @return Mutable test callback.
+   */
+  std::function<void(std::uint32_t)> &input_packet_hook() {
+    static std::function<void(std::uint32_t)> hook;
+    return hook;
+  }
+
+  /**
+   * @brief Return the optional callback for observing input task scheduling in tests.
+   *
+   * @return Mutable test callback.
+   */
+  std::function<void(std::shared_ptr<input_t>)> &input_task_sink() {
+    static std::function<void(std::shared_ptr<input_t>)> sink;
     return sink;
   }
 #endif
@@ -278,7 +307,7 @@ namespace input {
         touch_port_event {std::move(touch_port_event)},
         feedback_queue {std::move(feedback_queue)},
         mouse_left_button_timeout {},
-        touch_port {{0, 0, 0, 0}, 0, 0, 1.0f, 1.0f, 0, 0},
+        touch_port {{0, 0, 0, 0, 0, 0}, 0, 0, 0.0f, 0.0f, 1.0f, 1.0f, 0, 0},
         accumulated_vscroll_delta {},
         accumulated_hscroll_delta {} {
     }
@@ -298,6 +327,7 @@ namespace input {
 
     std::list<std::vector<uint8_t>> input_queue;  ///< Validated input packets waiting for processing.
     std::mutex input_queue_lock;  ///< Input queue lock.
+    bool input_task_scheduled {};  ///< Whether one worker task owns packet dispatch for this stream; guarded by input_queue_lock.
 
     thread_pool_util::ThreadPool::task_id_t mouse_left_button_timeout;  ///< Mouse left button timeout.
 
@@ -708,6 +738,38 @@ namespace input {
   }
 
   /**
+   * @brief Consume the latest streamed-display geometry for an input session.
+   *
+   * @param input Input session receiving the geometry.
+   */
+  void refresh_touch_port(std::shared_ptr<input_t> &input) {
+    auto &touch_port_event = input->touch_port_event;
+    if (touch_port_event->peek()) {
+      input->touch_port = *touch_port_event->pop();
+    }
+  }
+
+  /**
+   * @brief Convert stream touch geometry to platform pointer bounds.
+   *
+   * @param touch_port Stream touch geometry.
+   * @return Platform pointer bounds for the full desktop and streamed display.
+   */
+  platf::touch_port_t platform_touch_port(const input::touch_port_t &touch_port) {
+    const bool has_logical_environment = touch_port.env_logical_width != 0 && touch_port.env_logical_height != 0;
+    return {
+      touch_port.offset_x,
+      touch_port.offset_y,
+      has_logical_environment ? touch_port.env_logical_width : touch_port.env_width,
+      has_logical_environment ? touch_port.env_logical_height : touch_port.env_height,
+      touch_port.logical_width,
+      touch_port.logical_height,
+      touch_port.env_offset_x,
+      touch_port.env_offset_y,
+    };
+  }
+
+  /**
    * @brief Forward a client input packet directly to the platform backend.
    *
    * @param input Platform input backend that receives the event.
@@ -719,7 +781,17 @@ namespace input {
     }
 
     input->mouse_left_button_timeout = DISABLE_LEFT_BUTTON_DELAY;
-    platf::move_mouse(platf_input, util::endian::big(packet->deltaX), util::endian::big(packet->deltaY));
+    refresh_touch_port(input);
+    if (input->touch_port) {
+      platf::move_mouse(
+        platf_input,
+        platform_touch_port(input->touch_port),
+        util::endian::big(packet->deltaX),
+        util::endian::big(packet->deltaY)
+      );
+    } else {
+      platf::move_mouse(platf_input, util::endian::big(packet->deltaX), util::endian::big(packet->deltaY));
+    }
   }
 
   /**
@@ -730,11 +802,8 @@ namespace input {
    * @return The host-relative coordinate pair if a touchport is available.
    */
   std::optional<std::pair<float, float>> client_to_touchport(std::shared_ptr<input_t> &input, const std::pair<float, float> &val, const std::pair<float, float> &size) {
-    auto &touch_port_event = input->touch_port_event;
+    refresh_touch_port(input);
     auto &touch_port = input->touch_port;
-    if (touch_port_event->peek()) {
-      touch_port = *touch_port_event->pop();
-    }
     if (!touch_port) {
       BOOST_LOG(verbose) << "Ignoring early absolute input without a touch port"sv;
       return std::nullopt;
@@ -846,24 +915,7 @@ namespace input {
 
     auto &touch_port = input->touch_port;
 
-    int touch_port_dim_x;
-    int touch_port_dim_y;
-    if (touch_port.env_logical_width != 0 && touch_port.env_logical_height != 0) {
-      touch_port_dim_x = touch_port.env_logical_width;
-      touch_port_dim_y = touch_port.env_logical_height;
-    } else {
-      touch_port_dim_x = touch_port.env_width;
-      touch_port_dim_y = touch_port.env_height;
-    }
-
-    platf::touch_port_t abs_port {
-      touch_port.offset_x,
-      touch_port.offset_y,
-      touch_port_dim_x,
-      touch_port_dim_y
-    };
-
-    platf::abs_mouse(platf_input, abs_port, tpcoords->first, tpcoords->second);
+    platf::abs_mouse(platf_input, platform_touch_port(touch_port), tpcoords->first, tpcoords->second);
   }
 
   /**
@@ -1070,15 +1122,16 @@ namespace input {
    * @param key_code Platform keycode to emit.
    * @param release Whether the key event is a release.
    * @param flags Bit flags that modify the requested operation.
+   * @param extended Whether the client identified an extended key.
    */
-  void emit_keyboard_update(uint16_t key_code, bool release, uint8_t flags) {
+  void emit_keyboard_update(uint16_t key_code, bool release, uint8_t flags, bool extended = false) {
 #ifdef SUNSHINE_TESTS
     if (keyboard_sink()) {
-      keyboard_sink()(testing::keyboard_event_t {key_code, release, flags});
+      keyboard_sink()(testing::keyboard_event_t {key_code, release, flags, extended});
       return;
     }
 #endif
-    platf::keyboard_update(platf_input, key_code, release, flags);
+    platf::keyboard_update(platf_input, key_code, release, flags, extended);
   }
 
   /**
@@ -1088,8 +1141,9 @@ namespace input {
    * @param release Whether the key or button event is a release.
    * @param flags Bit flags that modify the requested operation.
    * @param synthetic_modifiers Synthetic modifiers.
+   * @param extended Whether the client identified an extended key.
    */
-  void send_key_and_modifiers(uint16_t key_code, bool release, uint8_t flags, uint8_t synthetic_modifiers) {
+  void send_key_and_modifiers(uint16_t key_code, bool release, uint8_t flags, uint8_t synthetic_modifiers, bool extended) {
     if (!release) {
       // Press any synthetic modifiers required for this key
       if (synthetic_modifiers & MODIFIER_SHIFT) {
@@ -1103,7 +1157,7 @@ namespace input {
       }
     }
 
-    emit_keyboard_update(map_keycode(key_code), release, flags);
+    emit_keyboard_update(map_keycode(key_code), release, flags, extended);
 
     if (!release) {
       // Raise any synthetic modifier keys we pressed
@@ -1128,12 +1182,13 @@ namespace input {
    */
   void repeat_key(uint16_t key_code, uint8_t flags, uint8_t synthetic_modifiers) {
     // If key no longer pressed, stop repeating
-    if (!key_press[make_kpid(key_code, flags)]) {
+    const auto state = key_press[make_kpid(key_code, flags)];
+    if (!state.pressed) {
       key_press_repeat_id = nullptr;
       return;
     }
 
-    send_key_and_modifiers(key_code, false, flags, synthetic_modifiers);
+    send_key_and_modifiers(key_code, false, flags, synthetic_modifiers, state.extended);
 
     key_press_repeat_id = task_pool.pushDelayed(repeat_key, config::input.key_repeat_period, key_code, flags, synthetic_modifiers).task_id;
   }
@@ -1175,14 +1230,16 @@ namespace input {
       }
     }
 
-    auto &pressed = key_press[make_kpid(keyCode, packet->flags)];
-    if (!pressed) {
+    auto &state = key_press[make_kpid(keyCode, packet->flags)];
+    if (!state.pressed) {
       if (!release) {
         // A new key has been pressed down, we need to check for key combo's
         // If a key-combo has been pressed down, don't pass it through
         if (input->shortcutFlags == input_t::SHORTCUT && apply_shortcut(keyCode) > 0) {
           return;
         }
+
+        state.extended = (modifiers & MODIFIER_EXTENDED) != 0;
 
         if (key_press_repeat_id) {
           task_pool.cancel(key_press_repeat_id);
@@ -1200,9 +1257,9 @@ namespace input {
       return;
     }
 
-    pressed = !release;
+    state.pressed = !release;
 
-    send_key_and_modifiers(keyCode, release, packet->flags, synthetic_modifiers);
+    send_key_and_modifiers(keyCode, release, packet->flags, synthetic_modifiers, state.extended);
 
     // Track the modifier state the client is holding, not the remapped host key.
     // This is compared against packet->modifiers above, which is client-side, so a
@@ -1310,7 +1367,7 @@ namespace input {
    * @param packet The controller arrival packet.
    */
   void passthrough(std::shared_ptr<input_t> &input, PSS_CONTROLLER_ARRIVAL_PACKET packet) {
-    if (!config::input.controller) {
+    if (!config::input.controller || config::input.gamepad_driver == config::GAMEPAD_DRIVER_NONE) {
       return;
     }
 
@@ -1343,7 +1400,9 @@ namespace input {
       touch_port.offset_x,
       touch_port.offset_y,
       static_cast<int>(monitor_logical_w),
-      static_cast<int>(monitor_logical_h)
+      static_cast<int>(monitor_logical_h),
+      static_cast<int>(monitor_logical_w),
+      static_cast<int>(monitor_logical_h),
     };
   }
 
@@ -1458,7 +1517,7 @@ namespace input {
    * @param packet The controller touch packet.
    */
   void passthrough(std::shared_ptr<input_t> &input, PSS_CONTROLLER_TOUCH_PACKET packet) {
-    if (!config::input.controller) {
+    if (!config::input.controller || config::input.gamepad_driver == config::GAMEPAD_DRIVER_NONE) {
       return;
     }
 
@@ -1491,7 +1550,7 @@ namespace input {
    * @param packet The controller motion packet.
    */
   void passthrough(std::shared_ptr<input_t> &input, PSS_CONTROLLER_MOTION_PACKET packet) {
-    if (!config::input.controller) {
+    if (!config::input.controller || config::input.gamepad_driver == config::GAMEPAD_DRIVER_NONE) {
       return;
     }
 
@@ -1523,7 +1582,7 @@ namespace input {
    * @param packet The controller battery packet.
    */
   void passthrough(std::shared_ptr<input_t> &input, PSS_CONTROLLER_BATTERY_PACKET packet) {
-    if (!config::input.controller) {
+    if (!config::input.controller || config::input.gamepad_driver == config::GAMEPAD_DRIVER_NONE) {
       return;
     }
 
@@ -1554,7 +1613,7 @@ namespace input {
    * @param packet Protocol packet being processed.
    */
   void passthrough(std::shared_ptr<input_t> &input, PNV_MULTI_CONTROLLER_PACKET packet) {
-    if (!config::input.controller) {
+    if (!config::input.controller || config::input.gamepad_driver == config::GAMEPAD_DRIVER_NONE) {
       return;
     }
 
@@ -2016,10 +2075,34 @@ namespace input {
   }
 
   /**
-   * @brief Called on a thread pool thread to process an input message.
-   * @param input The input context pointer.
+   * @brief Process a bounded batch of queued packets for one stream.
+   *
+   * @param input Retained stream input state.
    */
-  void passthrough_next_message(std::shared_ptr<input_t> input) {
+  void passthrough_queued_messages(std::shared_ptr<input_t> input);
+
+  /**
+   * @brief Queue one packet-processing task for a stream.
+   *
+   * @param input Retained stream input state.
+   */
+  void schedule_input_packet_task(const std::shared_ptr<input_t> &input) {
+#ifdef SUNSHINE_TESTS
+    if (const auto &sink = input_task_sink(); sink) {
+      sink(input);
+      return;
+    }
+#endif
+    task_pool.push(passthrough_queued_messages, input);
+  }
+
+  /**
+   * @brief Process one queued input packet for a stream.
+   *
+   * @param input Retained stream input state.
+   * @return True if a packet was processed, or false when the stream queue is empty.
+   */
+  bool passthrough_next_message(std::shared_ptr<input_t> &input) {
     // 'entry' backs the 'payload' pointer, so they must remain in scope together
     std::vector<uint8_t> entry;
     PNV_INPUT_HEADER payload;
@@ -2032,7 +2115,8 @@ namespace input {
 
       // If all entries have already been processed, nothing to do
       if (input->input_queue.empty()) {
-        return;
+        input->input_task_scheduled = false;
+        return false;
       }
 
       // Pop off the first entry, which we will send
@@ -2062,6 +2146,12 @@ namespace input {
 
     // Print the final input packet
     input::print((void *) payload);
+
+#ifdef SUNSHINE_TESTS
+    if (const auto &hook = input_packet_hook(); hook) {
+      hook(util::endian::little(payload->magic));
+    }
+#endif
 
     // Send the batched input to the OS
     switch (util::endian::little(payload->magic)) {
@@ -2110,6 +2200,31 @@ namespace input {
         passthrough(input, (PSS_CONTROLLER_BATTERY_PACKET) payload);
         break;
     }
+    return true;
+  }
+
+  void passthrough_queued_messages(std::shared_ptr<input_t> input) {
+    // Bound each turn so other task-pool work can run during sustained input.
+    constexpr std::size_t packets_per_task = 32;
+    for (std::size_t processed = 0; processed < packets_per_task; ++processed) {
+      if (!passthrough_next_message(input)) {
+        return;
+      }
+    }
+
+    // Keep ownership until the next task is queued. New packets arriving meanwhile
+    // see input_task_scheduled and do not create a competing worker.
+    bool has_more;
+    {
+      std::lock_guard lock {input->input_queue_lock};
+      has_more = !input->input_queue.empty();
+      if (!has_more) {
+        input->input_task_scheduled = false;
+      }
+    }
+    if (has_more) {
+      schedule_input_packet_task(input);
+    }
   }
 
   /**
@@ -2132,11 +2247,18 @@ namespace input {
       return;
     }
 
+    bool schedule_task = false;
     {
-      std::lock_guard<std::mutex> lg(input->input_queue_lock);
+      std::lock_guard lock {input->input_queue_lock};
       input->input_queue.push_back(std::move(input_data));
+      if (!input->input_task_scheduled) {
+        input->input_task_scheduled = true;
+        schedule_task = true;
+      }
     }
-    task_pool.push(passthrough_next_message, input);
+    if (schedule_task) {
+      schedule_input_packet_task(input);
+    }
   }
 
   /**
@@ -2155,13 +2277,13 @@ namespace input {
    * @brief Release every pressed keyboard key tracked by Sunshine.
    */
   void reset_keyboard_keys() {
-    for (auto &[key, pressed] : key_press) {
-      if (pressed) {
+    for (auto &[key, state] : key_press) {
+      if (state.pressed) {
         // key_press is keyed on the client's unmapped virtual-key code, but the press was
         // emitted through map_keycode(). Release the host key that actually went down,
         // otherwise a remapped modifier stays latched after the client disconnects.
-        emit_keyboard_update(map_keycode(vk_from_kpid(key) & 0x00FF), true, flags_from_kpid(key));
-        pressed = false;
+        emit_keyboard_update(map_keycode(vk_from_kpid(key) & 0x00FF), true, flags_from_kpid(key), state.extended);
+        state.pressed = false;
       }
     }
   }
@@ -2356,6 +2478,18 @@ namespace input {
       return input->gamepads[client_index].id;
     }
 
+    void set_input_packet_hook(std::function<void(std::uint32_t)> hook) {
+      input_packet_hook() = std::move(hook);
+    }
+
+    void set_input_task_sink(std::function<void(std::shared_ptr<input_t>)> sink) {
+      input_task_sink() = std::move(sink);
+    }
+
+    void process_queued_messages(std::shared_ptr<input_t> input) {
+      ::input::passthrough_queued_messages(std::move(input));
+    }
+
     void set_keyboard_sink(std::function<void(const keyboard_event_t &)> sink) {
       keyboard_sink() = std::move(sink);
     }
@@ -2371,6 +2505,16 @@ namespace input {
       packet.flags = static_cast<char>(flags);
 
       // Keyboard packets are never batched, so this matches passthrough_next_message().
+      ::input::passthrough(input, &packet);
+    }
+
+    void send_relative_mouse_packet(std::shared_ptr<input_t> &input, std::int16_t delta_x, std::int16_t delta_y) {
+      NV_REL_MOUSE_MOVE_PACKET packet {};
+      packet.header.size = util::endian::big<std::uint32_t>(sizeof(packet) - sizeof(packet.header.size));
+      packet.header.magic = util::endian::little<std::uint32_t>(MOUSE_MOVE_REL_MAGIC_GEN5);
+      packet.deltaX = util::endian::big(delta_x);
+      packet.deltaY = util::endian::big(delta_y);
+
       ::input::passthrough(input, &packet);
     }
 

@@ -16,10 +16,12 @@
 #include <boost/core/noncopyable.hpp>
 #ifndef _WIN32
   #include <boost/asio.hpp>
-  #include <boost/process/v1.hpp>
 #endif
 
 // local includes
+#ifndef _WIN32
+  #include "src/boost_process_compat.h"
+#endif
 #include "src/config.h"
 #include "src/logging.h"
 #include "src/thread_safe.h"
@@ -256,7 +258,6 @@ namespace platf {
       } player_leds;  ///< Player-indicator LED payload.
 
       struct {
-        uint16_t controllerNumber;  ///< Controller number supplied to the adaptive-trigger backend.
         uint8_t event_flags;  ///< Flags describing which adaptive-trigger data is present.
         uint8_t type_left;  ///< Left adaptive-trigger effect type.
         uint8_t type_right;  ///< Right adaptive-trigger effect type.
@@ -388,6 +389,8 @@ namespace platf {
     int height;  ///< Frame or display height in pixels.
     int logical_width;  ///< Logical width after display scaling.
     int logical_height;  ///< Logical height after display scaling.
+    int env_offset_x {};  ///< Horizontal origin of the full input environment in native desktop coordinates.
+    int env_offset_y {};  ///< Vertical origin of the full input environment in native desktop coordinates.
   };
 
   // These values must match Limelight-internal.h's SS_FF_* constants!
@@ -784,6 +787,8 @@ namespace platf {
     // Offsets for when streaming a specific monitor. By default, they are 0.
     int offset_x {0};  ///< Horizontal capture offset in physical pixels.
     int offset_y {0};  ///< Vertical capture offset in physical pixels.
+    int env_offset_x {0};  ///< Horizontal origin of the full capture environment in native desktop coordinates.
+    int env_offset_y {0};  ///< Vertical origin of the full capture environment in native desktop coordinates.
     int env_width {0};  ///< Width of the full capture environment in physical pixels.
     int env_height {0};  ///< Height of the full capture environment in physical pixels.
     int env_logical_width {0};  ///< Width of the full capture environment after display scaling.
@@ -1154,6 +1159,15 @@ namespace platf {
    */
   void move_mouse(input_t &input, int deltaX, int deltaY);
   /**
+   * @brief Retarget the virtual mouse and move it relatively.
+   *
+   * @param input Platform input backend that receives the event.
+   * @param touch_port Desktop and streamed-display bounds for the pointer.
+   * @param deltaX Delta x.
+   * @param deltaY Delta y.
+   */
+  void move_mouse(input_t &input, const touch_port_t &touch_port, int deltaX, int deltaY);
+  /**
    * @brief Move the pointer to an absolute client-provided touch coordinate.
    *
    * @param input Platform input backend that receives the event.
@@ -1188,11 +1202,12 @@ namespace platf {
    * @brief Press or release a virtual keyboard key.
    *
    * @param input Platform input backend that receives the event.
-   * @param modcode Modifier key code to update.
+   * @param modcode Portable key code to update.
    * @param release Whether the key or button event is a release.
    * @param flags Bit flags that modify the requested operation.
+   * @param extended Whether the client positively identified an extended key.
    */
-  void keyboard_update(input_t &input, uint16_t modcode, bool release, uint8_t flags);
+  void keyboard_update(input_t &input, uint16_t modcode, bool release, uint8_t flags, bool extended = false);
   void gamepad_update(input_t &input, int nr, const gamepad_state_t &gamepad_state);
   /**
    * @brief Submit UTF-8 text input to the keyboard backend.
